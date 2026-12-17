@@ -2002,11 +2002,11 @@ static const menuitem_t menu_sdcard[] = {
 #endif
 
 static const menuitem_t menu_calop[] = {
-  { MT_ADV_CALLBACK, CAL_OPEN,  "OPEN",  menu_calop_acb },
-  { MT_ADV_CALLBACK, CAL_SHORT, "SHORT", menu_calop_acb },
-  { MT_ADV_CALLBACK, CAL_LOAD,  "LOAD",  menu_calop_acb },
-  { MT_ADV_CALLBACK, CAL_ISOLN, "ISOLN", menu_calop_acb },
-  { MT_ADV_CALLBACK, CAL_THRU,  "THRU",  menu_calop_acb },
+  { MT_ADV_CALLBACK, CAL_OPEN,  "OPEN\n on PORT1",  menu_calop_acb },
+  { MT_ADV_CALLBACK, CAL_SHORT, "SHORT\n on PORT1", menu_calop_acb },
+  { MT_ADV_CALLBACK, CAL_LOAD,  "LOAD\n on PORT1",  menu_calop_acb },
+  { MT_ADV_CALLBACK, CAL_ISOLN, "ISOLATION\n LOADS 1+2", menu_calop_acb },
+  { MT_ADV_CALLBACK, CAL_THRU,  "THRU\n P1 TO P2",  menu_calop_acb },
 //{ MT_ADV_CALLBACK, KM_EDELAY, "E-DELAY", menu_keyboard_acb },
   { MT_CALLBACK, 0,             "DONE",  menu_caldone_cb },
   { MT_CALLBACK, 1,             "DONE IN RAM",  menu_caldone_cb },
@@ -2070,6 +2070,7 @@ const menuitem_t menu_cal[] = {
   { MT_SUBMENU,      0, "CALIBRATE",     menu_calop },
   { MT_ADV_CALLBACK, 0, "POWER  AUTO",   menu_power_sel_acb },
   { MT_SUBMENU,      0, "SAVE",          menu_save },
+  { MT_SUBMENU,      0, "LOAD",          menu_recall },
   { MT_ADV_CALLBACK, 0, "RANGE",         menu_cal_range_acb },
   { MT_CALLBACK,     0, "RESET",         menu_cal_reset_cb },
   { MT_ADV_CALLBACK, 0, "APPLY",         menu_cal_apply_acb },
@@ -2560,19 +2561,78 @@ const menuitem_t menu_config[] = {
   { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
 };
 
-const menuitem_t menu_top[] = {
+//------------------------------------------------------------------------------
+// Simple menus (Slushy90 fork): one tap sets up what several stock menus would.
+// They only call stock functions; every stock menu is still reachable, under ADVANCED.
+//------------------------------------------------------------------------------
+// One trace on (trace 0) with the given format and port, marker 1 on and active
+static void simple_trace(int type, int channel) {
+  for (int t = 1; t < TRACES_MAX; t++) if (trace[t].enabled) set_trace_enable(t, false);
+  if (!trace[0].enabled) set_trace_enable(0, true);
+  set_trace_type(0, type, channel);
+  set_active_trace(0);
+  markers[0].enabled = true;
+  active_marker = 0;
+  request_to_redraw(REDRAW_AREA | REDRAW_MARKER);
+}
+
+// ANTENNA SWR: port 1 SWR over a preset range, marker following the lowest SWR
+static UI_FUNCTION_CALLBACK(menu_simple_swr_cb) {
+  static const freq_t lo[] = {  1500000, 144000000, 430000000, 156000000};   // HF, 2m, 70cm, marine VHF
+  static const freq_t hi[] = { 31000000, 146000000, 440000000, 163000000};
+  set_sweep_frequency(ST_START, lo[data]);
+  set_sweep_frequency(ST_STOP,  hi[data]);
+  simple_trace(TRC_SWR, 0);
+  apply_VNA_mode(VNA_MODE_SEARCH, VNA_MODE_SET);      // marker search finds the minimum
+  props_mode |= TD_MARKER_TRACK;                      // and follows it every sweep
+  ui_mode_normal();
+}
+
+// SMITH CHART on port 1 over the current range (marker left where you put it)
+static UI_FUNCTION_CALLBACK(menu_simple_smith_cb) {
+  (void)data;
+  simple_trace(TRC_SMITH, 0);
+  props_mode &= ~TD_MARKER_TRACK;
+  ui_mode_normal();
+}
+
+// THROUGH: port 1 to port 2 loss in dB over the current range (filters, attenuators, cable)
+static UI_FUNCTION_CALLBACK(menu_simple_thru_cb) {
+  (void)data;
+  simple_trace(TRC_LOGMAG, 1);
+  props_mode &= ~TD_MARKER_TRACK;
+  ui_mode_normal();
+}
+
+const menuitem_t menu_antenna[] = {
+  { MT_CALLBACK, 0, "HF\n 1.5-31 MHz",   menu_simple_swr_cb },
+  { MT_CALLBACK, 1, "2m\n 144-146",      menu_simple_swr_cb },
+  { MT_CALLBACK, 2, "70cm\n 430-440",    menu_simple_swr_cb },
+  { MT_CALLBACK, 3, "MARINE VHF\n 156-163", menu_simple_swr_cb },
+  { MT_SUBMENU,  0, "CUSTOM\n RANGE",     menu_stimulus },
+  { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
+};
+
+const menuitem_t menu_advanced[] = {
   { MT_SUBMENU, 0, "DISPLAY",   menu_display },
-  { MT_SUBMENU, 0, "MARKER",    menu_marker },
-  { MT_SUBMENU, 0, "STIMULUS",  menu_stimulus },
-  { MT_SUBMENU, 0, "CALIBRATE", menu_cal },
-  { MT_SUBMENU, 0, "RECALL",    menu_recall },
 #ifdef __VNA_MEASURE_MODULE__
   { MT_CALLBACK,0, "MEASURE",   menu_measure_cb },
 #endif
 #ifdef __USE_SD_CARD__
   { MT_SUBMENU, 0, "SD CARD",   menu_sdcard },
 #endif
-  { MT_SUBMENU, 0, "CONFIG",    menu_config },
+  { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
+};
+
+const menuitem_t menu_top[] = {
+  { MT_SUBMENU, 0, "ANTENNA\n SWR",       menu_antenna },
+  { MT_CALLBACK,0, "SMITH\n CHART",       menu_simple_smith_cb },
+  { MT_CALLBACK,0, "THROUGH\n PORT1 TO 2", menu_simple_thru_cb },
+  { MT_SUBMENU, 0, "FREQUENCY",            menu_stimulus },
+  { MT_SUBMENU, 0, "CALIBRATE",            menu_cal },
+  { MT_SUBMENU, 0, "MARKERS",              menu_marker },
+  { MT_SUBMENU, 0, "ADVANCED",             menu_advanced },
+  { MT_SUBMENU, 0, "SETTINGS",             menu_config },
   { MT_ADV_CALLBACK, 0, "%s\nSWEEP", menu_pause_acb },
   { MT_NEXT, 0, NULL, NULL } // sentinel
 };
