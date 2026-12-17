@@ -498,8 +498,8 @@ void tlv320aic3204_write_reg(uint8_t page, uint8_t reg, uint8_t data);
 // Used marker image settings
 #define _USE_MARKER_SET_              1
 // Used font settings
-#define _USE_FONT_                    1
-#define _USE_SMALL_FONT_              0
+#define _USE_FONT_                    2   // Simple branch: 7x11 bold (stock 6x10)
+#define _USE_SMALL_FONT_              1   // Simple branch: 6x10 (stock 5x7)
 
 // Plot area size settings
 // Offset of plot area (size of additional info at left side)
@@ -513,7 +513,7 @@ void tlv320aic3204_write_reg(uint8_t page, uint8_t reg, uint8_t data);
 // Plot area WIDTH better be n*(POINTS_COUNT-1)
 #define WIDTH                       300
 // Plot area HEIGHT = NGRIDY * GRIDY
-#define HEIGHT                      232
+#define HEIGHT                      224   // Simple branch: was 232, room for 6x10 frequency line
 
 // GRIDX calculated depends from frequency span
 // GRIDY depend from HEIGHT and NGRIDY, must be integer
@@ -542,6 +542,7 @@ void tlv320aic3204_write_reg(uint8_t page, uint8_t reg, uint8_t data);
 #define FREQUENCIES_XPOS2           (LCD_WIDTH - sFONT_STR_WIDTH(23))
 #define FREQUENCIES_XPOS3           (LCD_WIDTH/2 + OFFSETX - sFONT_STR_WIDTH(16) / 2)
 #define FREQUENCIES_YPOS            (AREA_HEIGHT_NORMAL)
+#define FREQUENCIES_NO_BW               // Simple branch: no room for BW/points text with 6x10 font
 #endif // end 320x240 display plot definitions
 
 #ifdef LCD_480x320 // 480x320 display definitions

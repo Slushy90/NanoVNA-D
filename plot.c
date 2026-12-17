@@ -1625,9 +1625,11 @@ static void draw_frequencies(void) {
     lcd_printf(FREQUENCIES_XPOS1, FREQUENCIES_YPOS, "START 0" S_SECOND "    VF = %d%%", velocity_factor);
     lcd_printf(FREQUENCIES_XPOS2, FREQUENCIES_YPOS, "STOP %F" S_SECOND " (%F" S_METRE ")", time_of_index(sweep_points-1), distance_of_index(sweep_points-1));
   }
+#ifndef FREQUENCIES_NO_BW
   // Draw bandwidth and point count
   lcd_set_foreground(LCD_BW_TEXT_COLOR);
   lcd_printf(FREQUENCIES_XPOS3, FREQUENCIES_YPOS,"BW:%u" S_Hz " %up", get_bandwidth_frequency(config._bandwidth), sweep_points);
+#endif
   lcd_set_font(FONT_NORMAL);
 }
 
