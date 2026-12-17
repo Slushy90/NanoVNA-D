@@ -987,6 +987,14 @@ static UI_FUNCTION_ADV_CALLBACK(menu_transform_acb) {
     return;
   }
   props_mode ^= DOMAIN_TIME;
+  // Simple branch: SWR/Smith formats mean nothing in time domain, and the SWR presets
+  // leave marker search on MINIMUM, so on TRANSFORM ON show LINEAR and search the peak
+  if (props_mode & DOMAIN_TIME) {
+    for (int t = 0; t < TRACES_MAX; t++)
+      if (trace[t].enabled && ((1<<trace[t].type) & ((1<<TRC_SWR)|ROUND_GRID_MASK)))
+        set_trace_type(t, TRC_LINEAR, trace[t].channel);
+    apply_VNA_mode(VNA_MODE_SEARCH, VNA_MODE_CLR);   // search MAXIMUM
+  }
   select_lever_mode(LM_MARKER);
   request_to_redraw(REDRAW_FREQUENCY | REDRAW_AREA);
 }
