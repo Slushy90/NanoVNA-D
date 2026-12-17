@@ -1109,7 +1109,9 @@ static inline bool measure_enable(void) {
 }
 
 void plot_set_measure_mode(uint8_t mode) {
-  if (mode >= MEASURE_END) return;
+  // Settings saved by other firmware (e.g. DipStick's DT analyzer mode) can hold a mode
+  // this build does not have: fall back to OFF instead of keeping an out-of-range index
+  if (mode >= MEASURE_END) mode = MEASURE_NONE;
   current_props._measure = mode;
   data_update = 0xFF;
   request_to_redraw(REDRAW_AREA);
