@@ -1,0 +1,53 @@
+# Simple menus for NanoVNA-D (Slushy90 / C0zy fork)
+
+Branch `simple` of this fork of DiSlord's NanoVNA-D. Goal: keep **every** stock
+function (port 2 included) but make the menus easier, for the 2.8" NanoVNA-H.
+Only `ui.c` is changed; no measurement code is touched.
+
+## Build
+
+    make TARGET=F072          # 2.8" NanoVNA-H, output build/H.bin
+
+Flash over DFU at 0x08000000 (STM32CubeProgrammer with Full chip erase **unticked**,
+or dfu-util). Flash use: about 95.3 KB of 96 KB, so roughly 2.9 KB is free.
+
+## Top menu
+
+1. **ANTENNA SWR**: HF 1.5-31 MHz, 2m 144-146, 70cm 430-440, Marine VHF 156-163,
+   or Custom range. Each preset: port 1, one SWR trace, marker 1 following the
+   lowest SWR (marker tracking on, search set to minimum).
+2. **SMITH CHART**: port 1 Smith chart over the current range.
+3. **THROUGH PORT1 TO 2**: S21 loss in dB over the current range.
+4. **FREQUENCY**: stock STIMULUS (start, stop, centre, span, CW).
+5. **CALIBRATE**: stock, with clearer part names and LOAD (stock RECALL) beside SAVE.
+6. **MARKERS**: stock.
+7. **ADVANCED**: stock DISPLAY (all formats, scale, transform, smoothing), MEASURE, SD card.
+8. **SETTINGS**: stock CONFIG.
+9. **PAUSE / RESUME SWEEP**
+
+## Where the code is (ui.c)
+
+- `simple_trace()`, `menu_simple_swr_cb()`, `menu_simple_smith_cb()`,
+  `menu_simple_thru_cb()`: the presets, just above `menu_top`. They only call
+  stock functions (`set_sweep_frequency`, `set_trace_type`, `set_trace_enable`,
+  `apply_VNA_mode`, `props_mode` marker tracking).
+- `menu_antenna`, `menu_advanced`, `menu_top`: the new menus.
+- `menu_calop`, `menu_cal`: label changes and the LOAD entry.
+
+## Important
+
+- Stock NanoVNA-D and DipStick share the same calibration flash area in different
+  formats. Calibrate with this firmware's own CALIBRATE menu while it is on, and
+  expect to redo DipStick's calibration when switching back.
+- Menu buttons hold about 12 characters per line (fewer with a tick icon).
+- No simulator for the stock UI: test on the unit.
+
+## Status and ideas
+
+- Done: the menu layout and presets above (not yet tested on a unit).
+- Ideas once tested: more preset bands, a preset for cable loss or VSWR across a
+  range, bigger marker readout, trimming unused stock extras if flash runs out.
+- Workflow: changes are committed and pushed; a .bin is only built on request.
+
+The companion project, DipStick Lite in landscape, is on
+github.com/Slushy90/NanoVNA-DipStick, branch `landscape`.
