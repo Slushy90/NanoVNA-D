@@ -3024,6 +3024,7 @@ static const keypads_t keypads_nfloat[] = {
   { 0x23, KP_BS }
 };
 
+#ifdef __USE_SD_CARD__ // the text keyboard is only used to name files on the card
 #if 0
 //  ABCD keyboard
 static const keypads_t keypads_text[] = {
@@ -3043,6 +3044,7 @@ static const keypads_t keypads_text[] = {
   {0x03, '-'}, {0x13, 'Z'}, {0x23, 'X'}, {0x33, 'C'}, {0x43, 'V'}, {0x53, 'B'}, {0x63, 'N'}, {0x73, 'M'}, {0x83, S_LARROW[0]}, {0x93, S_ENTER[0]},
 };
 #endif
+#endif // __USE_SD_CARD__
 
 enum {KEYPAD_FREQ, KEYPAD_UFLOAT, KEYPAD_PERCENT, KEYPAD_FLOAT, KEYPAD_MFLOAT, KEYPAD_MKUFLOAT, KEYPAD_NFLOAT, KEYPAD_TEXT};
 static const keypads_t *keypad_type_list[] = {
@@ -3053,7 +3055,9 @@ static const keypads_t *keypad_type_list[] = {
   [KEYPAD_MFLOAT]   = keypads_mfloat,  //   signed milli/micro float input
   [KEYPAD_MKUFLOAT] = keypads_mkufloat,// unsigned milli/kilo float input
   [KEYPAD_NFLOAT]   = keypads_nfloat,  //   signed micro/nano/pico float input
+#ifdef __USE_SD_CARD__
   [KEYPAD_TEXT]     = keypads_text     // text input
+#endif
 };
 
 // Get value from keyboard functions

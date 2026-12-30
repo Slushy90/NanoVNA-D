@@ -2,14 +2,16 @@
 
 Branch `simple` of this fork of DiSlord's NanoVNA-D. Goal: keep **every** stock
 function (port 2 included) but make the menus easier, for the 2.8" NanoVNA-H.
-Only `ui.c` is changed; no measurement code is touched.
+No measurement code is touched. **Left out on the H: SD card support** (file save/load,
+`config.ini`, the SD console commands), to free flash. Take screenshots over USB instead.
 
 ## Build
 
     make TARGET=F072          # 2.8" NanoVNA-H, output build/H.bin
 
 Flash over DFU at 0x08000000 (STM32CubeProgrammer with Full chip erase **unticked**,
-or dfu-util). Flash use: about 95.3 KB of 96 KB, so roughly 2.9 KB is free.
+or dfu-util). Flash use was about 95.3 KB with SD card support;
+not re-measured since it was removed.
 
 ## Top menu
 
@@ -21,7 +23,7 @@ or dfu-util). Flash use: about 95.3 KB of 96 KB, so roughly 2.9 KB is free.
 4. **FREQUENCY**: stock STIMULUS (start, stop, centre, span, CW).
 5. **CALIBRATE**: stock, with clearer part names and LOAD (stock RECALL) beside SAVE.
 6. **MARKERS**: stock.
-7. **ADVANCED**: stock DISPLAY (all formats, scale, transform, smoothing), MEASURE, SD card.
+7. **ADVANCED**: stock DISPLAY (all formats, scale, transform, smoothing), MEASURE.
 8. **SETTINGS**: stock CONFIG.
 9. **PAUSE / RESUME SWEEP**
 
@@ -42,7 +44,13 @@ or dfu-util). Flash use: about 95.3 KB of 96 KB, so roughly 2.9 KB is free.
 - Menu buttons hold about 12 characters per line (fewer with a tick icon).
 - No simulator for the stock UI: test on the unit.
 
+- SD card support is switched off for the H by the `NANOVNA_F303` test around
+  `__USE_SD_CARD__` in `nanovna.h`. `VNA_MODE_RESERVED_TIFF` keeps the saved settings bits in place.
+
 ## Status and ideas
+
+- Next: guided calibration, presets that load their own calibration with a NO CAL
+  warning, more one-tap jobs, big marker readout, Simple/Expert switch.
 
 - Done: the menu layout and presets above (not yet tested on a unit).
 - Ideas once tested: more preset bands, a preset for cable loss or VSWR across a
