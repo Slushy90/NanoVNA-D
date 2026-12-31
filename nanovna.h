@@ -1052,6 +1052,15 @@ typedef struct properties {
 extern config_t config;
 extern properties_t current_props;
 
+// Simple views (Slushy90 fork): one trace set up by the simple menus, drawn with a big readout on top
+enum {SV_NONE = 0, SV_SWR, SV_SMITH, SV_THRU, SV_CABLE};
+#define SIMPLE_HDR_DIV        2                              // grid divisions used by the big readout
+#define SIMPLE_HDR_HEIGHT    (SIMPLE_HDR_DIV * GRIDY)
+#define SIMPLE_DB_REFPOS     (NGRIDY - SIMPLE_HDR_DIV)       // 0 dB line sits just under the readout
+#define SIMPLE_SWR_SCALE      0.5f                           // SWR 1 to 4
+int simple_view(void);
+const char *simple_cal_name(void);                           // name of the calibration in use, NULL if none fits
+
 void set_trace_type(int t, int type, int channel);
 void set_trace_channel(int t, int channel);
 void set_trace_scale(int t, float scale);

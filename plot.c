@@ -919,8 +919,31 @@ void request_to_draw_marker(uint16_t mk_idx) {
   }
 }
 
+//**************************************************************************************
+//            Simple views (Slushy90 fork)
+//**************************************************************************************
+// Which simple view is on screen, worked out from the settings: change something the simple
+// menus don't use (a second trace, another format...) and the stock display comes back by itself
+int simple_view(void) {
+  int t = current_trace;
+  if (t == TRACE_INVALID || active_marker == MARKER_INVALID || previous_marker != MARKER_INVALID) return SV_NONE;
+  if ((props_mode & DOMAIN_MODE) != DOMAIN_FREQ) return SV_NONE;
+  if (get_electrical_delay() != 0.0f || s21_offset != 0.0f) return SV_NONE; // stock header shows these
+  for (int i = 0; i < TRACES_MAX; i++)
+    if (trace[i].enabled != (i == t)) return SV_NONE;
+  int ch = trace[t].channel & 1, m = current_props._measure;
+  if (m == MEASURE_S11_CABLE)
+    return trace[t].type == TRC_LOGMAG && ch == 0 && trace[t].refpos == SIMPLE_DB_REFPOS ? SV_CABLE : SV_NONE;
+  if (m != MEASURE_NONE) return SV_NONE;
+  if (trace[t].type == TRC_SWR && trace[t].refpos == 0) return SV_SWR;
+  if (trace[t].type == TRC_SMITH && ch == 0 && trace[t].smith_format == MS_RX && trace[t].scale == 1.0f) return SV_SMITH;
+  if (trace[t].type == TRC_LOGMAG && ch == 1 && trace[t].refpos == SIMPLE_DB_REFPOS) return SV_THRU;
+  return SV_NONE;
+}
+
 // Calculate marker area size depend from trace/marker count and options
 static int marker_area_max(void) {
+  if (simple_view()) return SIMPLE_HDR_HEIGHT;
   int t_count = 0, m_count = 0, i;
   for (i = 0; i < TRACES_MAX; i++) if (trace[i].enabled) t_count++;
   for (i = 0; i < MARKERS_MAX; i++) if (markers[i].enabled) m_count++;
@@ -962,6 +985,17 @@ void marker_search(void) {
   int found = 0;
   if (current_trace == TRACE_INVALID || active_marker == MARKER_INVALID)
     return;
+  // Simple views: compare measured values, not pixels (off-scale points all share one pixel row)
+  if (simple_view()) {
+    float (*array)[2] = measured[trace[current_trace].channel];
+    float best = linear(0, array[0]);
+    for (i = 1; i < sweep_points; i++) {
+      float v = linear(i, array[i]);
+      if (VNA_MODE(VNA_MODE_SEARCH) ? v < best : v > best) {best = v; found = i;}
+    }
+    set_marker_index(active_marker, found);
+    return;
+  }
   // Select search index table
   index_t *index = trace_index[current_trace];
   // Select compare function (depend from config settings)
@@ -1135,7 +1169,9 @@ static void cell_draw_measure(int x0, int y0) {
   measure_cell_cb_t measure_draw_cb = measure[current_props._measure].measure_cell;
   if (measure_draw_cb) {
     lcd_set_colors(LCD_MEASURE_COLOR, LCD_BG_COLOR);
-    measure_draw_cb(STR_MEASURE_X - x0, STR_MEASURE_Y - y0);
+    int x = STR_MEASURE_X - x0;
+    if (simple_view()) x+= sFONT_STR_WIDTH(6);  // clear of the axis values
+    measure_draw_cb(x, STR_MEASURE_Y - y0);
   }
 }
 #endif
@@ -1155,14 +1191,14 @@ static void trace_into_index(int t) {
     const float dscale = GRIDY / scale;
     if (type & (1<<TRC_SWR)) refpos+= dscale;                     // For SWR need shift value by 1.0 down
     uint32_t dx = ((WIDTH)<<16) / (sweep_points-1), x = (CELLOFFSETX<<16) + dx * start + 0x8000;
-    int32_t y;
+    int32_t y, top = simple_view() ? SIMPLE_HDR_HEIGHT : 0; // keep the trace below the big readout
     for (i = start; i <= stop; i++, x+= dx) {
       float v = c ? c(i, array[i]) : 0.0f;       // Get value
       if (vna_isinff(v)) {
-        y = 0;
+        y = top;
       } else {
         y = refpos - v * dscale;
-             if (y <      0) y = 0;
+             if (y <    top) y = top;
         else if (y > HEIGHT) y = HEIGHT;
       }
       mark_set_index(index, i, (uint16_t)(x>>16), y);
@@ -1367,6 +1403,85 @@ static void cell_draw_marker_info(int x0, int y0) {
 #endif
 }
 
+// Text scaled up from the normal font
+static int cell_draw_big(int x, int y, const char *s, int size) {
+  for (; *s; s++) {
+    const uint8_t *p = FONT_GET_DATA((uint8_t)*s);
+    int w = FONT_GET_WIDTH((uint8_t)*s);
+    for (int r = 0; r < FONT_GET_HEIGHT * size; r++) {
+      if ((uint32_t)(y + r) >= CELLHEIGHT) continue;
+      pixel_t *line = &cell_buffer[(y + r) * CELLWIDTH];
+      uint8_t bits = p[r / size];
+      for (int c = 0; c < w * size; c++)
+        if ((bits & (0x80 >> (c / size))) && (uint32_t)(x + c) < CELLWIDTH) line[x + c] = foreground_color;
+    }
+    x += w * size;
+  }
+  return x;
+}
+
+static void cell_draw_simple_status(int x, int y) {
+  const char *name = simple_cal_name();
+  lcd_set_foreground(name ? LCD_NORMAL_BAT_COLOR : LCD_LOW_BAT_COLOR);
+  if (name) cell_printf(x, y, "CAL %s", name);
+  else      cell_printf(x, y, "NO CAL");
+}
+
+// Axis values up the left side, one per grid line
+static void cell_draw_simple_axis(int x0, int y0, int sv) {
+  float scale = trace[current_trace].scale;
+  float v = sv == SV_SWR ? 1.0f : -SIMPLE_DB_REFPOS * scale;
+  lcd_set_foreground(LCD_FG_COLOR);
+  cell_set_font(FONT_SMALL);
+  for (int y = HEIGHT - sFONT_GET_HEIGHT - 1 - y0; y > SIMPLE_HDR_HEIGHT - y0; y -= GRIDY, v += scale)
+    cell_printf(CELLOFFSETX + 3 - x0, y, sv == SV_SWR ? (scale < 0.5f ? "%.2f" : "%.1f") : "%.0f", v);
+  cell_set_font(FONT_NORMAL);
+}
+
+static void cell_draw_simple_info(int x0, int y0, int sv) {
+  char s[16];
+  int idx = markers[active_marker].index;
+  float *d = measured[trace[current_trace].channel][idx];
+  uint32_t khz = (get_marker_frequency(active_marker) + 500) / 1000;
+  float v = sv == SV_THRU ? logmag(idx, d) : swr(idx, d);
+  if (sv == SV_CABLE) v = s11_cable->len;
+  if (sv == SV_SWR || sv == SV_SMITH) {
+    if (vna_isinff(v) || v >= 100.0f) plot_printf(s, sizeof(s), ">99");
+    else plot_printf(s, sizeof(s), v < 10.0f ? "%.2f" : "%.1f", v);
+  }
+  else if (sv == SV_THRU) plot_printf(s, sizeof(s), "%.1f", v < -99.9f || vna_isinff(v) ? -99.9f : v);
+  else if (v == 0.0f)     plot_printf(s, sizeof(s), "---");
+  else                    plot_printf(s, sizeof(s), v < 10.0f ? "%.2f" : "%.1f", v);
+
+  if (sv == SV_SMITH) { // use the free corners round the chart
+    lcd_set_foreground(LCD_TRACE_1_COLOR);
+    cell_printf(4 - x0, 2 - y0, "SWR %s", s);
+    lcd_set_foreground(LCD_FG_COLOR);
+    cell_printf(4 - x0, 15 - y0, "R %.1f", resistance(idx, d));
+    cell_printf(4 - x0, 28 - y0, "X %.1f", reactance(idx, d));
+    cell_printf(AREA_WIDTH_NORMAL - FONT_STR_WIDTH(11) - x0, 2 - y0, "%u.%03u MHz", khz / 1000, khz % 1000);
+    cell_draw_simple_status(AREA_WIDTH_NORMAL - FONT_STR_WIDTH(10) + 14 - x0, 15 - y0);
+    return;
+  }
+  // Solid background, so the grid and trace never cross the readout
+  pixel_t bg = GET_PALETTE_COLOR(LCD_BG_COLOR);
+  int n = SIMPLE_HDR_HEIGHT - y0;
+  if (n > CELLHEIGHT) n = CELLHEIGHT;
+  for (int i = 0; i < n * CELLWIDTH; i++) cell_buffer[i] = bg;
+
+  lcd_set_foreground(LCD_TRACE_1_COLOR);
+  cell_draw_big(6 - x0, 4 - y0, s, 3);
+  lcd_set_foreground(LCD_FG_COLOR);
+  plot_printf(s, sizeof(s), "%u.%03u", khz / 1000, khz % 1000);
+  cell_printf(cell_draw_big(121 - x0, 4 - y0, s, 2) + 3, 15 - y0, "MHz");
+  int y = 42 - y0;
+  if (sv == SV_SWR)       cell_printf(6 - x0, y, "SWR  R%.1f X%.1f", resistance(idx, d), reactance(idx, d));
+  else if (sv == SV_THRU) cell_printf(6 - x0, y, "dB THROUGH");
+  else if (s11_cable->vf) cell_printf(6 - x0, y, "metres: VF %.1f%%", s11_cable->vf);
+  else                    cell_printf(6 - x0, y, "metres (VF %d%%)", velocity_factor);
+  cell_draw_simple_status(140 - x0, y);
+}
+
 static void draw_cell(int x0, int y0) {
   int w = CELLWIDTH;
   int h = CELLHEIGHT;
@@ -1517,8 +1632,13 @@ static void draw_cell(int x0, int y0) {
 
 #if 1
   // Draw trace and marker info (on the top)
-  if (y0 <= marker_area_max())
-    cell_draw_marker_info(x0, y0);
+  int sv = simple_view();
+  if (sv == SV_SWR || sv == SV_THRU || sv == SV_CABLE)
+    cell_draw_simple_axis(x0, y0, sv);
+  if (y0 <= marker_area_max()) {
+    if (sv) cell_draw_simple_info(x0, y0, sv);
+    else    cell_draw_marker_info(x0, y0);
+  }
 #endif
 
   // Measure data output

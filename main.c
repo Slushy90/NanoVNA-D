@@ -868,7 +868,7 @@ config_t config = {
   ._harmonic_freq_threshold = FREQUENCY_THRESHOLD,
   ._IF_freq    = FREQUENCY_OFFSET,
   ._touch_cal  = DEFAULT_TOUCH_CONFIG,
-  ._vna_mode   = 0, // USB mode, search max
+  ._vna_mode   = 1<<VNA_MODE_SEARCH, // USB mode, search min
   ._brightness = DEFAULT_BRIGHTNESS,
   ._dac_value   = 1922,
   ._vbat_offset = 420,
@@ -885,10 +885,10 @@ properties_t current_props;
 
 // NanoVNA Default settings
 static const trace_t def_trace[TRACES_MAX] = {//enable, type, channel, smith format, scale, refpos
-  { TRUE, TRC_LOGMAG, 0,   MS_RX, 10.0, NGRIDY-1 },
-  { TRUE, TRC_LOGMAG, 1, MS_REIM, 10.0, NGRIDY-1 },
-  { TRUE, TRC_SMITH,  0,   MS_RX, 1.0,         0 },
-  { TRUE, TRC_PHASE,  1, MS_REIM, 90.0, NGRIDY/2 }
+  { TRUE,  TRC_SWR,    0,   MS_RX, SIMPLE_SWR_SCALE,  0 }, // Simple branch: start on HF SWR
+  { FALSE, TRC_LOGMAG, 1, MS_REIM, 10.0, NGRIDY-1 },
+  { FALSE, TRC_SMITH,  0,   MS_RX, 1.0,         0 },
+  { FALSE, TRC_PHASE,  1, MS_REIM, 90.0, NGRIDY/2 }
 };
 
 static const marker_t def_markers[MARKERS_MAX] = {
@@ -920,12 +920,12 @@ static const marker_t def_markers[MARKERS_MAX] = {
 static void load_default_properties(void) {
 //Magic add on caldata_save
   current_props.magic             = PROPERTIES_MAGIC;
-  current_props._frequency0       =     50000;    // start =  50kHz
-  current_props._frequency1       = 900000000;    // end   = 900MHz
+  current_props._frequency0       =   1500000;    // start = 1.5MHz (Simple branch: HF, stock is 50kHz - 900MHz)
+  current_props._frequency1       =  31000000;    // end   =  31MHz
   current_props._var_freq         = 0;
   current_props._sweep_points     = POINTS_COUNT_DEFAULT; // Set default points count
-  current_props._cal_frequency0   =     50000;    // calibration start =  50kHz
-  current_props._cal_frequency1   = 900000000;    // calibration end   = 900MHz
+  current_props._cal_frequency0   =   1500000;    // calibration start
+  current_props._cal_frequency1   =  31000000;    // calibration end
   current_props._cal_sweep_points = POINTS_COUNT_DEFAULT; // Set calibration default points count
   current_props._cal_status       = 0;
 //=============================================
@@ -942,7 +942,7 @@ static void load_default_properties(void) {
   current_props._current_trace   = 0;
   current_props._active_marker   = 0;
   current_props._previous_marker = MARKER_INVALID;
-  current_props._mode            = 0;
+  current_props._mode            = TD_MARKER_TRACK; // marker follows the lowest SWR
   current_props._reserved        = 0;
   current_props._power           = SI5351_CLK_DRIVE_STRENGTH_AUTO;
   current_props._cal_power       = SI5351_CLK_DRIVE_STRENGTH_AUTO;

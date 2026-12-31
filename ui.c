@@ -750,6 +750,12 @@ static UI_FUNCTION_ADV_CALLBACK(menu_cal_enh_acb) {
   request_to_redraw(REDRAW_CAL_STATUS);
 }
 
+// Simple menus (code near menu_top)
+typedef struct {freq_t lo, hi; const char *name;} simple_band_t;
+static const simple_band_t simple_band[];
+static bool simple_slot_label(uint16_t id, button_t *b);
+static void simple_pick_cal(void);
+
 extern const menuitem_t menu_save[];
 static UI_FUNCTION_CALLBACK(menu_caldone_cb) {
   cal_done();
@@ -797,7 +803,8 @@ static UI_FUNCTION_ADV_CALLBACK(menu_cal_apply_acb) {
 static UI_FUNCTION_ADV_CALLBACK(menu_recall_acb) {
   if (b) {
     const properties_t *p = get_properties(data);
-    if (p)
+    if (simple_slot_label(data, b)) {}
+    else if (p)
       plot_printf(b->label, sizeof(b->label), "%.6F" S_Hz "\n%.6F" S_Hz, (float)p->_frequency0, (float)p->_frequency1);
     else
       b->p1.u = data;
@@ -856,7 +863,8 @@ static UI_FUNCTION_CALLBACK(menu_dfu_cb) {
 static UI_FUNCTION_ADV_CALLBACK(menu_save_acb) {
   if (b) {
     const properties_t *p = get_properties(data);
-    if (p)
+    if (simple_slot_label(data, b)) {}
+    else if (p)
       plot_printf(b->label, sizeof(b->label), "%.6F" S_Hz "\n%.6F" S_Hz, (float)p->_frequency0, (float)p->_frequency1);
     else
       b->p1.u = data;
@@ -2570,54 +2578,424 @@ const menuitem_t menu_config[] = {
 };
 
 //------------------------------------------------------------------------------
-// Simple menus (Slushy90 fork): one tap sets up what several stock menus would.
-// They only call stock functions; every stock menu is still reachable, under ADVANCED.
+// Simple menus (Slushy90 fork): one tap sets up what several stock menus would, and a
+// tap on a simple chart opens a short menu for that chart, which stays open while you
+// change things. Every stock menu is still reachable, under MANUAL, ADVANCED and SETTINGS.
 //------------------------------------------------------------------------------
+// Calibration slot N belongs to band N. The last one covers everything and is the fallback.
+#define SIMPLE_BANDS     5
+#define SIMPLE_ALL      (SIMPLE_BANDS - 1)
+static const simple_band_t simple_band[SIMPLE_BANDS] = {
+  {  1500000,  31000000, "HF"    },
+  {144000000, 146000000, "2m"    },
+  {430000000, 440000000, "70cm"  },
+  {156000000, 163000000, "MARINE"},
+  {    50000, 900000000, "ALL"   },
+};
+
+extern const menuitem_t menu_top[];
+extern const menuitem_t *menu_stack[];
+static const menuitem_t *simple_quick_menu(void);
+extern float real_cable_len;
+static void menu_goto_root(const menuitem_t *m);
+
+// Smallest band that holds this range
+static int simple_band_of(freq_t lo, freq_t hi) {
+  int i;
+  for (i = 0; i < SIMPLE_ALL; i++)
+    if (lo >= simple_band[i].lo && hi <= simple_band[i].hi) break;
+  return i;
+}
+
+static uint16_t simple_cal_need(void) {
+  return simple_view() == SV_THRU ? CALSTAT_ET : CALSTAT_ER;
+}
+
+static bool simple_cal_fits(const properties_t *p) {
+  uint16_t need = simple_cal_need() | CALSTAT_APPLY;
+  return p && (p->_cal_status & need) == need && p->_cal_frequency0 <= frequency0 && p->_cal_frequency1 >= frequency1;
+}
+
+const char *simple_cal_name(void) {
+  if (!simple_cal_fits(&current_props)) return NULL;
+  return lastsaveid < SIMPLE_BANDS ? simple_band[lastsaveid].name : "OK";
+}
+
+// Load the best saved calibration for the current range. Only calibration data is copied,
+// so the trace, marker, velocity factor and range on screen stay as they are.
+static void simple_pick_cal(void) {
+  int ids[2] = {simple_band_of(frequency0, frequency1), SIMPLE_ALL};
+  int i;
+  for (i = 0; i < 2; i++) {
+    const properties_t *p = get_properties(ids[i]);
+    if (!simple_cal_fits(p)) continue;
+    if (lastsaveid == ids[i] && simple_cal_fits(&current_props)) break;  // already in use
+    cal_frequency0   = p->_cal_frequency0;
+    cal_frequency1   = p->_cal_frequency1;
+    cal_sweep_points = p->_cal_sweep_points;
+    cal_power        = p->_cal_power;
+    cal_status       = p->_cal_status;
+    memcpy(cal_data, p->_cal_data, sizeof(cal_data));
+    lastsaveid = ids[i];
+    set_power(cal_power);
+    break;
+  }
+  if (i == 2 && !simple_cal_fits(&current_props))
+    cal_status&= ~CALSTAT_APPLY;                // wrong range: better none than a misleading one
+  set_sweep_frequency(ST_START, frequency0);    // refresh the "interpolated" flag and restart the sweep
+}
+
+// Label for the stock SAVE / RECALL menus: slot N shows its band
+static bool simple_slot_label(uint16_t id, button_t *b) {
+  if (id >= SIMPLE_BANDS) return false;
+  const properties_t *p = get_properties(id);
+  const simple_band_t *s = &simple_band[id];
+  if (p && (p->_cal_frequency0 != s->lo || p->_cal_frequency1 != s->hi)) return false; // holds another range: show it
+  plot_printf(b->label, sizeof(b->label), "%s\n %s", s->name, p ? "saved" : "empty");
+  return true;
+}
+
 // One trace on (trace 0) with the given format and port, marker 1 on and active
 static void simple_trace(int type, int channel) {
   for (int t = 1; t < TRACES_MAX; t++) if (trace[t].enabled) set_trace_enable(t, false);
   if (!trace[0].enabled) set_trace_enable(0, true);
   set_trace_type(0, type, channel);
   set_active_trace(0);
+  trace[0].smith_format = MS_RX;
+  for (int m = 1; m < MARKERS_MAX; m++) markers[m].enabled = false;
   markers[0].enabled = true;
   active_marker = 0;
-  request_to_redraw(REDRAW_AREA | REDRAW_MARKER);
+  previous_marker = MARKER_INVALID;
+  props_mode&= ~(DOMAIN_MODE | TD_MARKER_DELTA);
+  plot_set_measure_mode(MEASURE_NONE);
+  lever_mode = LM_MARKER;
+  request_to_redraw(REDRAW_AREA | REDRAW_PLOT | REDRAW_MARKER | REDRAW_FREQUENCY);
 }
 
-// ANTENNA SWR: port 1 SWR over a preset range, marker following the lowest SWR
-static UI_FUNCTION_CALLBACK(menu_simple_swr_cb) {
-  static const freq_t lo[] = {  1500000, 144000000, 430000000, 156000000};   // HF, 2m, 70cm, marine VHF
-  static const freq_t hi[] = { 31000000, 146000000, 440000000, 163000000};
-  set_sweep_frequency(ST_START, lo[data]);
-  set_sweep_frequency(ST_STOP,  hi[data]);
-  simple_trace(TRC_SWR, 0);
-  apply_VNA_mode(VNA_MODE_SEARCH, VNA_MODE_SET);      // marker search finds the minimum
-  props_mode |= TD_MARKER_TRACK;                      // and follows it every sweep
+static void simple_track(bool lowest) {
+  apply_VNA_mode(VNA_MODE_SEARCH, lowest ? VNA_MODE_SET : VNA_MODE_CLR);
+  props_mode|= TD_MARKER_TRACK;
+}
+
+static void simple_set_view(int sv) {
+  switch (sv) {
+    case SV_SWR:
+      simple_trace(TRC_SWR, 0);
+      set_trace_refpos(0, 0);
+      set_trace_scale(0, SIMPLE_SWR_SCALE);
+      simple_track(true);
+      break;
+    case SV_SMITH:
+      simple_trace(TRC_SMITH, 0);
+      set_trace_scale(0, 1.0f);
+      break;
+    case SV_THRU:
+      simple_trace(TRC_LOGMAG, 1);
+      set_trace_refpos(0, SIMPLE_DB_REFPOS);
+      set_trace_scale(0, 10.0f);
+      props_mode&= ~TD_MARKER_TRACK;
+      break;
+    case SV_CABLE:
+      simple_trace(TRC_LOGMAG, 0);
+      set_trace_refpos(0, SIMPLE_DB_REFPOS);
+      set_trace_scale(0, 1.0f);
+      props_mode&= ~TD_MARKER_TRACK;
+      plot_set_measure_mode(MEASURE_S11_CABLE);
+      break;
+  }
+}
+
+static void simple_range(freq_t lo, freq_t hi) {
+  set_sweep_frequency(ST_START, lo);
+  set_sweep_frequency(ST_STOP,  hi);
+  simple_pick_cal();
+}
+
+// Show the chart, with the menus back at the start
+static void simple_done(void) {
+  menu_goto_root(menu_top);
   ui_mode_normal();
 }
 
-// SMITH CHART on port 1 over the current range (marker left where you put it)
+// Band list: SWR from the main menu, or keep the Smith chart if it was opened from there
+static UI_FUNCTION_CALLBACK(menu_simple_swr_cb) {
+  int sv = simple_view();
+  if (sv == SV_SWR) simple_track(true);         // already there: keep the chosen scale
+  else if (sv != SV_SMITH || menu_stack[0] == menu_top) simple_set_view(SV_SWR);
+  simple_range(simple_band[data].lo, simple_band[data].hi);
+  simple_done();
+}
+
 static UI_FUNCTION_CALLBACK(menu_simple_smith_cb) {
   (void)data;
-  simple_trace(TRC_SMITH, 0);
-  props_mode &= ~TD_MARKER_TRACK;
-  ui_mode_normal();
+  simple_set_view(SV_SMITH);
+  simple_pick_cal();
+  simple_done();
 }
 
-// THROUGH: port 1 to port 2 loss in dB over the current range (filters, attenuators, cable)
 static UI_FUNCTION_CALLBACK(menu_simple_thru_cb) {
-  (void)data;
-  simple_trace(TRC_LOGMAG, 1);
-  props_mode &= ~TD_MARKER_TRACK;
-  ui_mode_normal();
+  static const freq_t lo[] = { 1500000,     50000,  50000000,     50000};
+  static const freq_t hi[] = {31000000, 150000000, 500000000, 900000000};
+  if (simple_view() != SV_THRU) simple_set_view(SV_THRU);
+  simple_range(lo[data], hi[data]);
+  simple_done();
 }
 
+// The first quarter-wave dip has to fall inside the sweep, so each length group has its range
+static UI_FUNCTION_CALLBACK(menu_simple_cable_cb) {
+  static const freq_t lo[] = {  1000000,  1500000,  100000};
+  static const freq_t hi[] = {300000000, 31000000, 5000000};
+  real_cable_len = 0.0f;                        // measure a length again, forget one typed for FIND VF
+  simple_set_view(SV_CABLE);
+  simple_range(lo[data], hi[data]);
+  simple_done();
+}
+
+//---------------------------- Quick menu actions (the menu stays open) ----------------------------
+static void simple_next_scale(void) {
+  static const float s_swr[] = {0.5f, 1.0f, 2.0f, 0.25f}, s_db[] = {10.0f, 5.0f, 2.0f, 1.0f};
+  const float *s = simple_view() == SV_SWR ? s_swr : s_db;
+  int i;
+  for (i = 0; i < 3 && s[i] != trace[current_trace].scale; i++);
+  set_trace_scale(current_trace, s[(i + 1) & 3]);
+  request_to_redraw(REDRAW_AREA | REDRAW_PLOT);
+}
+
+static UI_FUNCTION_ADV_CALLBACK(menu_quick_scale_acb) {
+  (void)data;
+  if (b) {
+    float r = trace[current_trace].scale * SIMPLE_DB_REFPOS;
+    if (simple_view() == SV_SWR) plot_printf(b->label, sizeof(b->label), "SCALE\n " R_LINK_COLOR "1 to %.1f", r + 1.0f);
+    else                         plot_printf(b->label, sizeof(b->label), "SCALE\n " R_LINK_COLOR "0 to -%.0f", r);
+    return;
+  }
+  simple_next_scale();
+}
+
+static UI_FUNCTION_ADV_CALLBACK(menu_quick_view_acb) {
+  (void)data;
+  bool smith = simple_view() == SV_SMITH;
+  if (b) {
+    plot_printf(b->label, sizeof(b->label), "SHOW\n " R_LINK_COLOR "%s", smith ? "SWR" : "SMITH");
+    return;
+  }
+  bool track = props_mode & TD_MARKER_TRACK;
+  simple_set_view(smith ? SV_SWR : SV_SMITH);
+  if (!track) props_mode&= ~TD_MARKER_TRACK;    // keep the marker where the user put it
+  menu_goto_root(simple_quick_menu());
+}
+
+static UI_FUNCTION_ADV_CALLBACK(menu_quick_marker_acb) {
+  (void)data;
+  bool lowest = simple_view() != SV_THRU;
+  if (b) {
+    plot_printf(b->label, sizeof(b->label), "MARKER\n " R_LINK_COLOR "%s",
+                !(props_mode & TD_MARKER_TRACK) ? "BY HAND" : lowest ? "LOWEST" : "HIGHEST");
+    return;
+  }
+  if (props_mode & TD_MARKER_TRACK) props_mode&= ~TD_MARKER_TRACK;
+  else {simple_track(lowest); marker_search();}
+}
+
+// data: 0 = 4x closer round the marker, 1 = 4x wider
+static UI_FUNCTION_CALLBACK(menu_quick_zoom_cb) {
+  freq_t mk = get_marker_frequency(active_marker), f = mk, span = frequency1 - frequency0;
+  if (data == 0) {
+    if (span < 40000) return;
+    span/= 8;                                   // half of the new span
+  } else {
+    f = frequency0 + span / 2;
+    span = span > 225000000 ? 450000000 : span * 2;
+  }
+  const simple_band_t *s = &simple_band[simple_band_of(frequency0, frequency1)];
+  if (frequency0 == s->lo && frequency1 == s->hi) s = &simple_band[SIMPLE_ALL]; // whole band shown: go past it
+  freq_t lo = f > span + s->lo ? f - span : s->lo;
+  freq_t hi = f + span < s->hi ? f + span : s->hi;
+  simple_range(lo, hi);
+  // keep the marker on the same frequency
+  set_marker_index(active_marker, ((uint64_t)(mk - lo) * (sweep_points - 1) + (hi - lo) / 2) / (hi - lo));
+}
+
+static UI_FUNCTION_CALLBACK(menu_quick_main_cb) {
+  (void)data;
+  menu_goto_root(menu_top);
+}
+
+static UI_FUNCTION_CALLBACK(menu_quick_close_cb) {
+  (void)data;
+  simple_done();
+}
+
+//---------------------------- Guided calibration ----------------------------
+#define WIZ_BTN_Y   (LCD_HEIGHT - 56)
+enum {WIZ_CANCEL = 0, WIZ_SKIP, WIZ_GO};
+
+static void wiz_button(int i, const char *text) {
+  button_t b = {.bg = i == WIZ_GO ? LCD_NORMAL_BAT_COLOR : LCD_MENU_COLOR, .fg = LCD_MENU_TEXT_COLOR, .border = 1 | BUTTON_BORDER_RISE};
+  int w = LCD_WIDTH / 3;
+  ui_draw_button(i * w, WIZ_BTN_Y, w - 2, LCD_HEIGHT - WIZ_BTN_Y, &b);
+  lcd_drawstring_size(text, i * w + (w - 2 - 2 * FONT_STR_WIDTH(strlen(text))) / 2, WIZ_BTN_Y + 17, 2);
+}
+
+static void wiz_page(const char *name, const char *step, const char *big, const char *line1, const char *line2) {
+  lcd_set_colors(LCD_FG_COLOR, LCD_BG_COLOR);
+  lcd_clear_screen();
+  lcd_set_foreground(LCD_TRACE_1_COLOR);
+  lcd_drawstring_size("CALIBRATE", 10, 10, 2);
+  lcd_drawstring_size(name, 10 + 2 * FONT_STR_WIDTH(10), 10, 2);
+  lcd_set_foreground(LCD_FG_COLOR);
+  lcd_drawstring(10, 38, step);
+  lcd_drawstring_size(big, 10, 66, 3);
+  lcd_drawstring_size(line1, 10, 108, 2);
+  lcd_drawstring(10, 144, line2);
+}
+
+// Wait for a button on screen, or a press of the jog (same as the green one)
+static int wiz_wait(void) {
+  int x, y;
+  while (true) {
+    if (btn_check() & EVT_BUTTON_SINGLE_CLICK) return WIZ_GO;
+    if (touch_check() == EVT_TOUCH_PRESSED) {
+      touch_position(&x, &y);
+      touch_wait_release();
+      if (y >= WIZ_BTN_Y) return x * 3 / LCD_WIDTH;
+    }
+    chThdSleepMilliseconds(20);
+  }
+}
+
+static float wiz_dist(const float *a, const float *b) {
+  float x = a[0] - b[0], y = a[1] - b[1];
+  return x * x + y * y;
+}
+
+// OPEN and SHORT must sit far apart with LOAD between them, or a part was missed or mixed up
+static bool wiz_parts_ok(void) {
+  int bad = 0;
+  for (int k = 1; k < 10; k+= 2) {
+    int i = (sweep_points - 1) * k / 10;
+    float os = wiz_dist(cal_data[CAL_OPEN][i],  cal_data[CAL_SHORT][i]);
+    float ol = wiz_dist(cal_data[CAL_OPEN][i],  cal_data[CAL_LOAD][i]);
+    float sl = wiz_dist(cal_data[CAL_SHORT][i], cal_data[CAL_LOAD][i]);
+    if (ol < 0.04f * os || sl < 0.04f * os || ol > 2.0f * os || sl > 2.0f * os) bad++;
+  }
+  return bad < 3;
+}
+
+static void simple_calibrate(int id) {
+  static const struct {uint8_t type; const char *step, *big, *line1, *line2;} pages[] = {
+    {CAL_OPEN,  "Step 1 of 3",            "Fit OPEN",    "to PORT 1",        "Finger tight, then press MEASURE."},
+    {CAL_SHORT, "Step 2 of 3",            "Fit SHORT",   "to PORT 1",        "Finger tight, then press MEASURE."},
+    {CAL_LOAD,  "Step 3 of 3",            "Fit LOAD",    "to PORT 1",        "Finger tight, then press MEASURE."},
+    {CAL_THRU,  "Extra step for THROUGH", "Join ports",  "PORT 1 to PORT 2", "Only checking antennas? Press SKIP."},
+  };
+  const char *name = simple_band[id].name;
+  freq_t lo = frequency0, hi = frequency1;
+  trace_t old_trace[TRACES_MAX];
+  uint16_t old_mode = props_mode;
+  uint8_t old_measure = current_props._measure;
+  bool saved = false;
+  memcpy(old_trace, trace, sizeof(old_trace));
+
+  set_sweep_frequency(ST_START, simple_band[id].lo);
+  set_sweep_frequency(ST_STOP,  simple_band[id].hi);
+restart:
+  cal_status&= CALSTAT_ENHANCED_RESPONSE;
+  lastsaveid = NO_SAVE_SLOT;
+  for (uint32_t i = 0; i < ARRAY_COUNT(pages); i++) {
+    if (i == 3 && !wiz_parts_ok()) {
+      wiz_page(name, "Not saved", "CHECK PARTS", "Two looked alike", "Was each part swapped? Try again.");
+      wiz_button(WIZ_CANCEL, "CANCEL");
+      wiz_button(WIZ_GO, "AGAIN");
+      if (wiz_wait() == WIZ_CANCEL) goto finish;
+      goto restart;
+    }
+    wiz_page(name, pages[i].step, pages[i].big, pages[i].line1, pages[i].line2);
+    wiz_button(WIZ_CANCEL, "CANCEL");
+    if (i == 3) wiz_button(WIZ_SKIP, "SKIP");
+    wiz_button(WIZ_GO, "MEASURE");
+    int k;
+    do k = wiz_wait(); while (k == WIZ_SKIP && i != 3);
+    if (k == WIZ_CANCEL) goto finish;
+    if (k == WIZ_SKIP) break;
+    lcd_set_colors(LCD_FG_COLOR, LCD_BG_COLOR);
+    lcd_fill(0, WIZ_BTN_Y, LCD_WIDTH, LCD_HEIGHT - WIZ_BTN_Y);
+    lcd_drawstring_size("Measuring...", 10, WIZ_BTN_Y + 17, 2);
+    cal_collect(pages[i].type);
+  }
+  cal_done();
+  // Save it with the SWR view, which is what the unit then starts up on
+  simple_set_view(SV_SWR);
+  saved = caldata_save(id) == 0;
+  wiz_page(name, "", saved ? "SAVED" : "NOT SAVED", cal_status & CALSTAT_ET ? "PORT 1 and 2" : "PORT 1", "Loads by itself when you pick this band.");
+  chThdSleepMilliseconds(1500);
+finish:
+  if (!saved) {cal_status&= CALSTAT_ENHANCED_RESPONSE; lastsaveid = NO_SAVE_SLOT;}
+  memcpy(trace, old_trace, sizeof(old_trace));
+  props_mode = old_mode;
+  plot_set_measure_mode(old_measure);
+  last_button = 0;
+  simple_range(lo, hi);
+  simple_done();
+  request_to_redraw(REDRAW_ALL | REDRAW_PLOT);
+}
+
+static UI_FUNCTION_ADV_CALLBACK(menu_simple_cal_acb) {
+  if (b) {
+    const properties_t *p = get_properties(data);
+    if (p && p->_cal_frequency0 == simple_band[data].lo && p->_cal_frequency1 == simple_band[data].hi) b->icon = BUTTON_ICON_CHECK;
+    return;
+  }
+  simple_calibrate(data);
+}
+
+// Calibrate the band on screen
+static UI_FUNCTION_ADV_CALLBACK(menu_quick_cal_acb) {
+  (void)data;
+  int id = simple_band_of(frequency0, frequency1);
+  if (b) {
+    plot_printf(b->label, sizeof(b->label), "CALIBRATE\n " R_LINK_COLOR "%s", simple_band[id].name);
+    return;
+  }
+  simple_calibrate(id);
+}
+
+//---------------------------- Menus ----------------------------
 const menuitem_t menu_antenna[] = {
-  { MT_CALLBACK, 0, "HF\n 1.5-31 MHz",   menu_simple_swr_cb },
-  { MT_CALLBACK, 1, "2m\n 144-146",      menu_simple_swr_cb },
-  { MT_CALLBACK, 2, "70cm\n 430-440",    menu_simple_swr_cb },
+  { MT_CALLBACK, 0, "HF\n 1.5-31 MHz",      menu_simple_swr_cb },
+  { MT_CALLBACK, 1, "2m\n 144-146",         menu_simple_swr_cb },
+  { MT_CALLBACK, 2, "70cm\n 430-440",       menu_simple_swr_cb },
   { MT_CALLBACK, 3, "MARINE VHF\n 156-163", menu_simple_swr_cb },
-  { MT_SUBMENU,  0, "CUSTOM\n RANGE",     menu_stimulus },
+  { MT_CALLBACK, 4, "ALL\n 0.05-900",       menu_simple_swr_cb },
+  { MT_SUBMENU,  0, "TYPE A\n RANGE",       menu_stimulus },
+  { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
+};
+
+const menuitem_t menu_through[] = {
+  { MT_CALLBACK, 0, "HF\n 1.5-31 MHz",      menu_simple_thru_cb },
+  { MT_CALLBACK, 1, "UP TO\n 150 MHz",      menu_simple_thru_cb },
+  { MT_CALLBACK, 2, "VHF + UHF\n 50-500",   menu_simple_thru_cb },
+  { MT_CALLBACK, 3, "ALL\n 0.05-900",       menu_simple_thru_cb },
+  { MT_SUBMENU,  0, "TYPE A\n RANGE",       menu_stimulus },
+  { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
+};
+
+const menuitem_t menu_cable[] = {
+  { MT_CALLBACK, 0, "UNDER 3 m",            menu_simple_cable_cb },
+  { MT_CALLBACK, 1, "3 TO 25 m",            menu_simple_cable_cb },
+  { MT_CALLBACK, 2, "OVER 25 m",            menu_simple_cable_cb },
+  { MT_ADV_CALLBACK, KM_VELOCITY_FACTOR,  "VELOCITY F.\n " R_LINK_COLOR "%d%%%%", menu_keyboard_acb },
+  { MT_ADV_CALLBACK, KM_ACTUAL_CABLE_LEN, "FIND VF\n" R_LINK_COLOR "TYPE LENGTH", menu_keyboard_acb },
+  { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
+};
+
+const menuitem_t menu_simple_cal[] = {
+  { MT_ADV_CALLBACK, 0, "HF",               menu_simple_cal_acb },
+  { MT_ADV_CALLBACK, 1, "2m",               menu_simple_cal_acb },
+  { MT_ADV_CALLBACK, 2, "70cm",             menu_simple_cal_acb },
+  { MT_ADV_CALLBACK, 3, "MARINE\nVHF",      menu_simple_cal_acb },
+  { MT_ADV_CALLBACK, 4, "ALL\n0.05-900",    menu_simple_cal_acb },
+  { MT_SUBMENU,      0, "MANUAL",           menu_cal },
   { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
 };
 
@@ -2629,26 +3007,113 @@ const menuitem_t menu_advanced[] = {
 #ifdef __USE_SD_CARD__
   { MT_SUBMENU, 0, "SD CARD",   menu_sdcard },
 #endif
+  { MT_ADV_CALLBACK, 0, "%s\nSWEEP", menu_pause_acb },
   { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
 };
 
 const menuitem_t menu_top[] = {
-  { MT_SUBMENU, 0, "ANTENNA\n SWR",       menu_antenna },
-  { MT_CALLBACK,0, "SMITH\n CHART",       menu_simple_smith_cb },
-  { MT_CALLBACK,0, "THROUGH\n PORT1 TO 2", menu_simple_thru_cb },
+  { MT_SUBMENU, 0, "ANTENNA\n SWR",        menu_antenna },
+  { MT_CALLBACK,0, "SMITH\n CHART",        menu_simple_smith_cb },
+  { MT_SUBMENU, 0, "THROUGH\n PORT1 TO 2", menu_through },
+  { MT_SUBMENU, 0, "CABLE\n LENGTH",       menu_cable },
   { MT_SUBMENU, 0, "FREQUENCY",            menu_stimulus },
-  { MT_SUBMENU, 0, "CALIBRATE",            menu_cal },
+  { MT_SUBMENU, 0, "CALIBRATE",            menu_simple_cal },
   { MT_SUBMENU, 0, "MARKERS",              menu_marker },
   { MT_SUBMENU, 0, "ADVANCED",             menu_advanced },
   { MT_SUBMENU, 0, "SETTINGS",             menu_config },
-  { MT_ADV_CALLBACK, 0, "%s\nSWEEP", menu_pause_acb },
   { MT_NEXT, 0, NULL, NULL } // sentinel
 };
 
-#define MENU_STACK_DEPTH_MAX 5
-const menuitem_t *menu_stack[MENU_STACK_DEPTH_MAX] = {
-  menu_top, NULL, NULL, NULL, NULL
+// Shared end of the quick menus
+static const menuitem_t menu_quick_end[] = {
+  { MT_CALLBACK,     0, "ZOOM IN",         menu_quick_zoom_cb },
+  { MT_CALLBACK,     1, "ZOOM OUT",        menu_quick_zoom_cb },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_cal_acb },
+  { MT_CALLBACK,     0, "MAIN MENU",       menu_quick_main_cb },
+  { MT_CALLBACK,     0, "CLOSE",           menu_quick_close_cb },
+  { MT_NEXT, 0, NULL, NULL } // sentinel
 };
+
+static const menuitem_t menu_quick_swr[] = {
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_scale_acb },
+  { MT_SUBMENU,      0, "BAND",            menu_antenna },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_view_acb },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_marker_acb },
+  { MT_NEXT, 0, NULL, menu_quick_end }
+};
+
+static const menuitem_t menu_quick_smith[] = {
+  { MT_SUBMENU,      0, "BAND",            menu_antenna },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_view_acb },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_marker_acb },
+  { MT_NEXT, 0, NULL, menu_quick_end }
+};
+
+static const menuitem_t menu_quick_thru[] = {
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_scale_acb },
+  { MT_SUBMENU,      0, "RANGE",           menu_through },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_marker_acb },
+  { MT_NEXT, 0, NULL, menu_quick_end }
+};
+
+static const menuitem_t menu_quick_cable[] = {
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_scale_acb },
+  { MT_SUBMENU,      0, "LENGTH\n RANGE",  menu_cable },
+  { MT_ADV_CALLBACK, KM_VELOCITY_FACTOR,  "VELOCITY F.\n " R_LINK_COLOR "%d%%%%", menu_keyboard_acb },
+  { MT_ADV_CALLBACK, KM_ACTUAL_CABLE_LEN, "FIND VF\n" R_LINK_COLOR "TYPE LENGTH", menu_keyboard_acb },
+  { MT_ADV_CALLBACK, 0, NULL,              menu_quick_cal_acb },
+  { MT_CALLBACK,     0, "MAIN MENU",       menu_quick_main_cb },
+  { MT_CALLBACK,     0, "CLOSE",           menu_quick_close_cb },
+  { MT_NEXT, 0, NULL, NULL } // sentinel
+};
+
+static const menuitem_t *simple_quick_menu(void) {
+  switch (simple_view()) {
+    case SV_SWR:   return menu_quick_swr;
+    case SV_SMITH: return menu_quick_smith;
+    case SV_THRU:  return menu_quick_thru;
+    case SV_CABLE: return menu_quick_cable;
+  }
+  return NULL;
+}
+
+#define MENU_STACK_DEPTH_MAX 7
+const menuitem_t *menu_stack[MENU_STACK_DEPTH_MAX] = {
+  menu_top
+};
+
+static void ensure_selection(void);
+static void menu_goto_root(const menuitem_t *m) {
+  menu_current_level = 0;
+  menu_stack[0] = m;
+  selection = -1;
+  ensure_selection();
+}
+
+// Tap on the chart or press the jog: a simple chart gets its own menu, others the stock one
+static void simple_open_menu(void) {
+  const menuitem_t *m = simple_quick_menu();
+  if (m) menu_goto_root(m);
+  else if (menu_stack[0] != menu_top) menu_goto_root(menu_top);
+  ui_mode_menu();
+}
+
+// Shortcuts straight from a simple chart, without a menu
+static bool simple_touch(int touch_x, int touch_y) {
+  int sv = simple_view();
+  if (sv == SV_NONE) return false;
+  if (touch_y > HEIGHT) {                                                 // start / stop frequency
+    touch_wait_release();
+    ui_mode_keypad(touch_x < LCD_WIDTH / 2 ? KM_START : KM_STOP);
+    return true;
+  }
+  if (sv != SV_SMITH && touch_x < OFFSETX + 32 && touch_y > SIMPLE_HDR_HEIGHT) { // numbers up the side
+    touch_wait_release();
+    simple_next_scale();
+    return true;
+  }
+  return false;
+}
 
 static const menuitem_t *menu_next_item(const menuitem_t *m) {
   if (m == NULL) return NULL;
@@ -3075,6 +3540,7 @@ UI_KEYBOARD_CALLBACK(input_freq) {
     return;
   }
   set_sweep_frequency(data, keyboard_get_freq());
+  if (simple_view() && data <= ST_SPAN) simple_pick_cal(); // use the calibration that fits the new range
 }
 
 UI_KEYBOARD_CALLBACK(input_var_delay) {
@@ -3574,6 +4040,7 @@ static void ui_mode_normal(void) {
 static void lever_move_marker(uint16_t status) {
   if (active_marker == MARKER_INVALID || !markers[active_marker].enabled) return;
   uint16_t step = 1<<MARKER_SPEEDUP;
+  props_mode&= ~TD_MARKER_TRACK; // moved by hand: stop following the lowest/highest point
   do {
     int idx = (int)markers[active_marker].index;
     if ((status & EVT_DOWN) && (idx-= step>>MARKER_SPEEDUP) <                0) idx = 0;
@@ -3716,7 +4183,7 @@ static bool touch_lever_mode_select(int touch_x, int touch_y) {
 
 static void ui_normal_lever(uint16_t status) {
   if (status & EVT_BUTTON_SINGLE_CLICK) {
-    ui_mode_menu();
+    simple_open_menu();
     return;
   }
   switch (lever_mode) {
@@ -3761,6 +4228,7 @@ static bool touch_made_screenshot(int touch_x, int touch_y) {
 #endif
 
 static void ui_normal_touch(int touch_x, int touch_y) {
+  if (simple_touch(touch_x, touch_y)) return;            // Simple view: scale and frequency shortcuts
   if (touch_pickup_marker(touch_x, touch_y)) return;     // Try drag marker
 #ifdef __USE_SD_CARD__
   if (touch_made_screenshot(touch_x, touch_y)) return;   // Try made screenshot
@@ -3769,7 +4237,7 @@ static void ui_normal_touch(int touch_x, int touch_y) {
   if (touch_apply_ref_scale(touch_x, touch_y)) return;   // Try apply ref / scale
   // default: switch menu mode after release
   touch_wait_release();
-  ui_mode_menu();
+  simple_open_menu();
 }
 //================================== end normal plot input ============================================
 
