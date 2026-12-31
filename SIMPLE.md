@@ -10,8 +10,8 @@ No measurement code is touched. **Left out on the H: SD card support** (file sav
     make TARGET=F072          # 2.8" NanoVNA-H, output build/H.bin
 
 Flash over DFU at 0x08000000 (STM32CubeProgrammer with Full chip erase **unticked**,
-or dfu-util). Flash use was about 95.3 KB with SD card support;
-not re-measured since it was removed.
+or dfu-util). Flash use without SD card support: 82,300 of
+98,304 bytes, so about 16 KB is free.
 
 ## Top menu
 
@@ -42,7 +42,10 @@ not re-measured since it was removed.
   formats. Calibrate with this firmware's own CALIBRATE menu while it is on, and
   expect to redo DipStick's calibration when switching back.
 - Menu buttons hold about 12 characters per line (fewer with a tick icon).
-- No simulator for the stock UI: test on the unit.
+- Simulator: `tools/sim` runs the built `H.elf` in an ARM emulator (Unicorn) with a made-up
+  antenna, filter and cable, taps the menus and saves screenshots. After a build:
+  `pip install unicorn pyelftools pillow`, then `python3 tools/sim/tour.py` from an empty folder.
+  It shows screens and menu logic only, not RF, touch hardware, timing or stack use.
 
 - SD card support is switched off for the H by the `NANOVNA_F303` test around
   `__USE_SD_CARD__` in `nanovna.h`. `VNA_MODE_RESERVED_TIFF` keeps the saved settings bits in place.
